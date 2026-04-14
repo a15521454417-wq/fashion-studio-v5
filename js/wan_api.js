@@ -7,6 +7,14 @@
  */
 
 const WAN_API = (() => {
+  // ===================== API 增强工具 =====================
+  const { ApiError, fetchWithRetry, parseJsonResponse } = window.API_UTILS;
+
+  // 超时配置：生图 120s，轮询 30s，视频提交 60s
+  const TIMEOUT_IMAGE = 120000;
+  const TIMEOUT_POLL  = 30000;
+  const TIMEOUT_VIDEO = 60000;
+
   // DashScope 端点（北京）
   const IMAGE_ENDPOINT = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
   const VIDEO_ENDPOINT = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis';
@@ -67,7 +75,7 @@ const WAN_API = (() => {
     refPrompt = '',
     signal
   } = {}) {
-    if (!wanApiKey) throw new Error('Wan API Key 未设置');
+    if (!wanApiKey) throw new ApiError('Wan API Key 未设置', 'business');
 
     // 构建 messages
     const messages = [];
@@ -98,7 +106,7 @@ const WAN_API = (() => {
 
     if (negativePrompt) body.input.negative_prompt = negativePrompt;
 
-    const res = await fetch(IMAGE_ENDPOINT, {
+    const res = await fetchWithRetry(IMAGE_ENDPOINT, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${wanApiKey}`,
@@ -106,14 +114,9 @@ const WAN_API = (() => {
       },
       body: JSON.stringify(body),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ message: res.statusText }));
-      throw new Error(err.message || `Wan 图像请求失败 (${res.status})`);
-    }
-
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
 
     // DashScope 同步返回格式：
     // { output: { choices: [{ message: { content: [{ image: "data:image/png;base64,..." }] } }] } }
@@ -148,13 +151,12 @@ const WAN_API = (() => {
     for (let i = 0; i < maxAttempts; i++) {
       if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
 
-      const res = await fetch(`${TASK_QUERY}${taskId}`, {
+      const res = await fetchWithRetry(`${TASK_QUERY}${taskId}`, {
         headers: { 'Authorization': `Bearer ${wanApiKey}` },
         signal
-      });
-      if (!res.ok) throw new Error(`查询任务失败 (${res.status})`);
+      }, { retries: 2, timeout: TIMEOUT_POLL });
 
-      const task = await res.json();
+      const task = await parseJsonResponse(res);
       const status = task.output?.task_status;
 
       if (status === 'SUCCEEDED') {
@@ -202,7 +204,7 @@ const WAN_API = (() => {
     signal,
     onProgress
   } = {}) {
-    if (!wanApiKey) throw new Error('Wan API Key 未设置');
+    if (!wanApiKey) throw new ApiError('Wan API Key 未设置', 'business');
 
     const body = {
       model: VIDEO_MODEL,
@@ -220,7 +222,7 @@ const WAN_API = (() => {
     if (negativePrompt) body.input.negative_prompt = negativePrompt;
     if (seed !== undefined) body.parameters.seed = seed;
 
-    const res = await fetch(VIDEO_ENDPOINT, {
+    const res = await fetchWithRetry(VIDEO_ENDPOINT, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${wanApiKey}`,
@@ -229,14 +231,9 @@ const WAN_API = (() => {
       },
       body: JSON.stringify(body),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_VIDEO });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ message: res.statusText }));
-      throw new Error(err.message || `Wan 视频请求失败 (${res.status})`);
-    }
-
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
     const taskId = data.output?.task_id;
     if (!taskId) throw new Error('Wan 视频任务提交失败');
 
@@ -255,13 +252,12 @@ const WAN_API = (() => {
       const elapsed = Math.round((Date.now() - startTime) / 1000);
       onProgress?.('PENDING', elapsed);
 
-      const res = await fetch(`${TASK_QUERY}${taskId}`, {
+      const res = await fetchWithRetry(`${TASK_QUERY}${taskId}`, {
         headers: { 'Authorization': `Bearer ${wanApiKey}` },
         signal
-      });
-      if (!res.ok) throw new Error(`查询视频任务失败 (${res.status})`);
+      }, { retries: 2, timeout: TIMEOUT_POLL });
 
-      const task = await res.json();
+      const task = await parseJsonResponse(res);
       const status = task.output?.task_status;
 
       onProgress?.(status, elapsed);
@@ -304,7 +300,7 @@ const WAN_API = (() => {
     signal,
     onProgress
   } = {}) {
-    if (!wanApiKey) throw new Error('Wan API Key 未设置');
+    if (!wanApiKey) throw new ApiError('Wan API Key 未设置', 'business');
     if (!imageBase64) throw new Error('缺少首帧图片');
 
     // DashScope 图生视频用异步接口，图片需要通过 base64 传入
@@ -331,7 +327,7 @@ const WAN_API = (() => {
     // 参考官方文档，图生视频用同一端点但传入图片
     body.input.image_url = `data:${mime};base64,${raw}`;
 
-    const res = await fetch(I2V_ENDPOINT, {
+    const res = await fetchWithRetry(I2V_ENDPOINT, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${wanApiKey}`,
@@ -340,14 +336,9 @@ const WAN_API = (() => {
       },
       body: JSON.stringify(body),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_VIDEO });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ message: res.statusText }));
-      throw new Error(err.message || `Wan 图生视频请求失败 (${res.status})`);
-    }
-
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
     const taskId = data.output?.task_id;
     if (!taskId) throw new Error('Wan 图生视频任务提交失败');
 

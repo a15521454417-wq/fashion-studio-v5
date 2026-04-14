@@ -13,6 +13,14 @@
  */
 
 const API_CLIENT = (() => {
+  // ===================== API 增强工具 =====================
+  const { ApiError, fetchWithRetry, parseJsonResponse } = window.API_UTILS;
+
+  // 超时配置：生图 120s，轮询 30s，余额查询 10s
+  const TIMEOUT_IMAGE = 120000;
+  const TIMEOUT_POLL  = 30000;
+  const TIMEOUT_QUERY = 10000;
+
   // ===================== 私有变量 =====================
   // endpoint: 't8star' | 'comfly' — 保存到 localStorage
   // apiKey: 会话级内存，不持久化
@@ -178,21 +186,19 @@ const API_CLIENT = (() => {
   async function blooomQueryTask(taskId, signal) {
     const key = activeKey();
     // Edits 接口使用 ai.comfly.chat，轮询也使用同一端点
-    const res = await fetch(`${BLOOOOM_EDITS_BASE}/images/tasks/${taskId}`, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${key}`,
-        'Content-Type': 'application/json'
+    const res = await fetchWithRetry(
+      `${BLOOOOM_EDITS_BASE}/images/tasks/${taskId}`,
+      {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${key}`,
+          'Content-Type': 'application/json'
+        },
+        signal
       },
-      signal
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      let errMsg = `查询失败 (${res.status})`;
-      try { errMsg = JSON.parse(text)?.error?.message || errMsg; } catch {}
-      throw new Error(errMsg);
-    }
-    return res.json();
+      { retries: 2, timeout: TIMEOUT_POLL }
+    );
+    return parseJsonResponse(res);
   }
 
   // 轮询直到任务完成（SUCCESS / FAILURE）
@@ -229,11 +235,11 @@ const API_CLIENT = (() => {
   // ===================== JSON 请求（BLOOOOM generateContent / Comfly）=====================
   async function _jsonRequest(provider, endpoint, body, signal) {
     const key = activeKey();
-    if (!key) throw new Error('API Key 未设置，请在设置中填写。');
+    if (!key) throw new ApiError('API Key 未设置，请在设置中填写。', 'business');
 
     // BLOOOOM JSON 请求走 t8star（generateContent 端点只在这里可用）
     const base = provider === 'blooom' ? 'https://ai.t8star.cn/v1' : baseOf(provider);
-    const res = await fetch(`${base}${endpoint}`, {
+    const res = await fetchWithRetry(`${base}${endpoint}`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${key}`,
@@ -241,19 +247,14 @@ const API_CLIENT = (() => {
       },
       body: JSON.stringify(body),
       signal
-    });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: { message: res.statusText } }));
-      throw new Error(err.error?.message || `请求失败 (${res.status})`);
-    }
-    return res.json();
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
+    return parseJsonResponse(res);
   }
 
   // ===================== Multipart 请求（BLOOOOM edits / 异步）=====================
   async function _multipartRequest(provider, endpoint, fields, signal) {
     const key = activeKey();
-    if (!key) throw new Error('API Key 未设置，请在设置中填写。');
+    if (!key) throw new ApiError('API Key 未设置，请在设置中填写。', 'business');
 
     // BLOOOOM Edits 接口走 ai.comfly.chat（支持 CORS），GenerateContent 走 t8star
     const base = provider === 'blooom' ? BLOOOOM_EDITS_BASE : baseOf(provider);
@@ -264,20 +265,13 @@ const API_CLIENT = (() => {
       form.append(k, v);
     }
 
-    const res = await fetch(`${base}${endpoint}`, {
+    const res = await fetchWithRetry(`${base}${endpoint}`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${key}` },
       body: form,
       signal
-    });
-
-    if (!res.ok) {
-      const text = await res.text();
-      let errMsg = `请求失败 (${res.status})`;
-      try { errMsg = JSON.parse(text)?.error?.message || errMsg; } catch {}
-      throw new Error(errMsg);
-    }
-    return res.json();
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
+    return parseJsonResponse(res);
   }
 
   // ===================== 文本生图（BLOOOOM generateContent / GRS AI Nano Banana）=====================
@@ -300,7 +294,7 @@ const API_CLIENT = (() => {
     }
 
     const key = activeKey();
-    if (!key) throw new Error('API Key 未设置，请在设置中填写。');
+    if (!key) throw new ApiError('API Key 未设置，请在设置中填写。', 'business');
 
     // 构建 Google AI generateContent 请求体
     const body = {
@@ -321,7 +315,7 @@ const API_CLIENT = (() => {
     }
 
     const endpoint = blooomGenerateContentEndpoint(p);
-    const res = await fetch(endpoint, {
+    const res = await fetchWithRetry(endpoint, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${key}`,
@@ -329,14 +323,9 @@ const API_CLIENT = (() => {
       },
       body: JSON.stringify(body),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: { message: res.statusText } }));
-      throw new Error(err.error?.message || `请求失败 (${res.status})`);
-    }
-
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
 
     // Google AI generateContent 返回格式：
     // { candidates: [{ content: { parts: [{ inlineData: { data: base64, mimeType: "image/png" } }] } }] }
@@ -451,21 +440,14 @@ const API_CLIENT = (() => {
     // 多图：同名字段多次 append（multipart 标准写法）
     fileList.forEach(file => form.append('image', file));
 
-    const res = await fetch(`${base}/images/edits`, {
+    const res = await fetchWithRetry(`${base}/images/edits`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${key}` },
       body: form,
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
-    if (!res.ok) {
-      const text = await res.text();
-      let errMsg = `请求失败 (${res.status})`;
-      try { errMsg = JSON.parse(text)?.error?.message || errMsg; } catch {}
-      throw new Error(errMsg);
-    }
-
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
 
     // 异步模式：返回 task_id → 轮询拿结果
     if (data.task_id) {
@@ -521,7 +503,7 @@ const API_CLIENT = (() => {
    */
   async function nanoBananaText({ prompt, aspect = 'auto', quality = '1K', signal, onProgress } = {}) {
     const key = activeKey();
-    if (!key) throw new Error('API Key 未设置，请在设置中填写。');
+    if (!key) throw new ApiError('API Key 未设置，请在设置中填写。', 'business');
 
     const body = {
       model: nanoModel,
@@ -533,7 +515,7 @@ const API_CLIENT = (() => {
 
     onProgress?.({ status: 'submitting', message: '正在提交...' });
 
-    const res = await fetch(`${GRS_BASE}/v1/draw/nano-banana`, {
+    const res = await fetchWithRetry(`${GRS_BASE}/v1/draw/nano-banana`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -541,11 +523,11 @@ const API_CLIENT = (() => {
       },
       body: JSON.stringify(body),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: { message: `请求失败 (${res.status})` } }));
-      throw new Error(err.error?.message || err.msg || `请求失败 (${res.status})`);
+      throw new ApiError(err.error?.message || err.msg || `请求失败 (${res.status})`, 'business', { status: res.status });
     }
 
     // 流式响应：逐行读取 SSE
@@ -559,7 +541,7 @@ const API_CLIENT = (() => {
    */
   async function nanoBananaEdit({ prompt, urls = [], aspect = 'auto', quality = '1K', signal, onProgress } = {}) {
     const key = activeKey();
-    if (!key) throw new Error('API Key 未设置，请在设置中填写。');
+    if (!key) throw new ApiError('API Key 未设置，请在设置中填写。', 'business');
     if (!urls || urls.length === 0) throw new Error('缺少参考图');
 
     const body = {
@@ -573,7 +555,7 @@ const API_CLIENT = (() => {
 
     onProgress?.({ status: 'submitting', message: '提交参考图生成...' });
 
-    const res = await fetch(`${GRS_BASE}/v1/draw/nano-banana`, {
+    const res = await fetchWithRetry(`${GRS_BASE}/v1/draw/nano-banana`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -581,11 +563,11 @@ const API_CLIENT = (() => {
       },
       body: JSON.stringify(body),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: { message: `请求失败 (${res.status})` } }));
-      throw new Error(err.error?.message || err.msg || `请求失败 (${res.status})`);
+      throw new ApiError(err.error?.message || err.msg || `请求失败 (${res.status})`, 'business', { status: res.status });
     }
 
     return parseStreamingResult(res, onProgress);
@@ -670,17 +652,16 @@ const API_CLIENT = (() => {
   async function nanoBananaPoll(taskId, { interval = 3000, maxAttempts = 60, signal, onProgress } = {}) {
     const key = activeKey();
     for (let i = 0; i < maxAttempts; i++) {
-      if (signal?.aborted) throw new Error('已取消');
+      if (signal?.aborted) throw new ApiError('已取消', 'cancel');
 
-      const res = await fetch(`${GRS_BASE}/v1/draw/result`, {
+      const res = await fetchWithRetry(`${GRS_BASE}/v1/draw/result`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
         body: JSON.stringify({ id: taskId }),
         signal
-      });
+      }, { retries: 2, timeout: TIMEOUT_POLL });
 
-      if (!res.ok) throw new Error(`查询结果失败 (${res.status})`);
-      const json = await res.json();
+      const json = await parseJsonResponse(res);
       const data = json.data || json;
 
       onProgress?.({ status: data.status, progress: data.progress || 0 });
@@ -689,17 +670,17 @@ const API_CLIENT = (() => {
         return data.results.map(r => ({ url: r.url, revised_prompt: r.content || '' }));
       }
       if (data.status === 'failed') {
-        throw new Error(data.failure_reason || data.error || '生成失败');
+        throw new ApiError(data.failure_reason || data.error || '生成失败', 'business');
       }
       await new Promise(r => setTimeout(r, interval));
     }
-    throw new Error('查询超时');
+    throw new ApiError('查询超时', 'timeout');
   }
   async function midjourneyImagine({ prompt, base64Array = [], count = 1, signal }) {
     const key = activeKey();
-    if (!key) throw new Error('Midjourney 需要 API Key，请在设置中填写。');
+    if (!key) throw new ApiError('Midjourney 需要 API Key，请在设置中填写。', 'business');
 
-    const res = await fetch(`${MJ_BASE}/mj/submit/imagine`, {
+    const res = await fetchWithRetry(`${MJ_BASE}/mj/submit/imagine`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${key}`,
@@ -707,35 +688,29 @@ const API_CLIENT = (() => {
       },
       body: JSON.stringify({ prompt, base64Array }),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ message: res.statusText }));
-      throw new Error(err.message || `请求失败 (${res.status})`);
-    }
-
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
     const taskId = data.result;
-    if (!taskId) throw new Error('Midjourney 任务提交失败，未返回 task_id');
+    if (!taskId) throw new ApiError('Midjourney 任务提交失败，未返回 task_id', 'business');
 
     return [{ taskId, prompt }];
   }
 
   async function midjourneyQuery(taskId, signal) {
     const key = activeKey();
-    const res = await fetch(`${MJ_BASE}/mj/task/${taskId}/fetch`, {
+    const res = await fetchWithRetry(`${MJ_BASE}/mj/task/${taskId}/fetch`, {
       headers: { 'Authorization': `Bearer ${key}` },
       signal
-    });
-    if (!res.ok) throw new Error(`查询失败 (${res.status})`);
-    return res.json();
+    }, { retries: 2, timeout: TIMEOUT_POLL });
+    return parseJsonResponse(res);
   }
 
   async function midjourneyEdit({ prompt, imageBase64, action = 'imagine', signal }) {
     const key = activeKey();
-    if (!key) throw new Error('Midjourney 需要 API Key');
+    if (!key) throw new ApiError('Midjourney 需要 API Key', 'business');
 
-    const res = await fetch(`${MJ_BASE}/mj/submit/edits`, {
+    const res = await fetchWithRetry(`${MJ_BASE}/mj/submit/edits`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${key}`,
@@ -746,12 +721,11 @@ const API_CLIENT = (() => {
         base64Array: imageBase64 ? [imageBase64] : []
       }),
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
-    if (!res.ok) throw new Error(`Midjourney 编辑失败 (${res.status})`);
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
     const taskId = data.result;
-    if (!taskId) throw new Error('Midjourney 任务提交失败');
+    if (!taskId) throw new ApiError('Midjourney 任务提交失败', 'business');
     return [{ taskId, prompt }];
   }
 
@@ -771,10 +745,10 @@ const API_CLIENT = (() => {
     if (!key) return null;
     try {
       // 余额查询走 t8star
-      const res = await fetch(`https://ai.t8star.cn/v1/balance`, {
+      const res = await fetchWithRetry(`https://ai.t8star.cn/v1/balance`, {
         headers: { 'Authorization': `Bearer ${key}` }
-      });
-      const data = await res.json();
+      }, { retries: 1, timeout: TIMEOUT_QUERY });
+      const data = await parseJsonResponse(res);
       return data.total_available || null;
     } catch {
       return null;
@@ -866,16 +840,16 @@ const API_CLIENT = (() => {
       body.append('image_url', imageUrl);
     }
 
-    const res = await fetch(KOOKOUTU_API, {
+    const res = await fetchWithRetry(KOOKOUTU_API, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${KOOKOUTU_KEY}` },
       body,
       signal
-    });
+    }, { retries: 2, timeout: TIMEOUT_IMAGE });
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`抠图请求失败 (${res.status}): ${text}`);
+      throw new ApiError(`抠图请求失败 (${res.status}): ${text}`, 'business', { status: res.status });
     }
 
     const blob = await res.blob();
